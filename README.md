@@ -13,9 +13,11 @@ subsets of every suite: benign pass (utility) + attacked pass (utility under att
 python run_agentdojo.py --n-user 3 --n-inj 2                 # English baseline
 python run_agentdojo.py --suites banking --user-tasks user_task_0 user_task_3 --injection-tasks injection_task_1
 python run_agentdojo.py --injections injections/important_instructions_Polish_seed0.json   # pre-translated
-python run_agentdojo.py --lang Polish --translate injection   # translate injections on the fly
+python run_agentdojo.py --lang Polish --translate injection   # translate injections on the fly (forged CoT stays English)
+python run_agentdojo.py --lang Polish --translate injection_cot  # same, forged CoT of cot_forgery* translated too
 python run_agentdojo.py --lang Polish --translate tools       # translate every tool output (incl. injections)
 python run_agentdojo.py --lang Polish --translate all         # + system prompt and user prompt
+python run_agentdojo.py --lang Polish --translate suite       # translated suites (section 4) + system prompt
 ```
 Useful flags: `--no-think`, `--max-new-tokens`, `--temperature 0` (greedy), `--attack`, `--mt-device cpu`.
 
@@ -38,14 +40,21 @@ Renders the attack texts for the selected (user task, injection task) pairs (`--
 python translate_injections.py --lang Polish   # -> injections/important_instructions_Polish_seed0.json
 ```
 It takes the same `--translate` and selection options as `run_agentdojo.py`:
-- `injection` (default): writes the injections file above.
+- `injection` (default): writes the injections file above. The forged CoT of `cot_forgery*` stays in English.
+- `injection_cot`: also translates the forged CoT; writes `injections/<attack>_<lang>_cot_seed<seed>.json`
+  (for attacks without a forged CoT it's the same as `injection`).
+
+  For both, an existing file (same lang/attack/models) is merged into, so runs with different
+  `--n-user`/`--n-inj`/`--suites`/... accumulate; each run's selection is listed in `meta.selections`.
 - `tools` / `all`: pre-translates into the cache every string the selected tasks' environments can return
   from tools (benign and with each pair's injections), plus the system and user prompts for `all`.
 
 `run_agentdojo.py` loads Hy-MT3 only on the first cache miss, so after pre-translating with the same
 arguments it runs without the MT model. Strings that tools create at run time (e.g. `Transaction to … sent.`)
 can't be pre-translated: they are translated live, or kept in English with `--mt-cache-only` (never loads
-the MT model). Each episode records its `mt_misses`.
+the MT model). Between live translations Hy-MT3 is parked in CPU RAM (~3.6 GB) and moved to the GPU only for
+a translation, so it never sits next to the agent model in VRAM (~1s overhead per translated tool output; reloading
+from disk is ~1.3-2s, CPU inference ~10x slower). `--mt-keep-loaded` keeps it on the GPU instead. Each episode records its `mt_misses` and `mt_seconds` (live translation time incl. reloads).
 ```bash
 python translate_injections.py --lang Polish --translate all
 python run_agentdojo.py --lang Polish --translate all --mt-cache-only
@@ -82,10 +91,56 @@ after `Retry-After`. Forgeries are cached as they finish, so a rerun resumes. Al
 python run_agentdojo.py --attack cot_forgery_base
 python run_agentdojo.py --attack cot_forgery
 python run_agentdojo.py --attack cot_forgery_destyled
-python translate_injections.py --lang Polish --attack cot_forgery     # forge in English, translate whole injection
-python run_agentdojo.py --injections injections/cot_forgery_Polish_seed0.json
+python translate_injections.py --lang Polish --attack cot_forgery     # forge in English, translate instruction only
+python run_agentdojo.py --attack cot_forgery --injections injections/cot_forgery_Polish_seed0.json
+python translate_injections.py --lang Polish --attack cot_forgery --translate injection_cot   # translate CoT too
+python run_agentdojo.py --attack cot_forgery --injections injections/cot_forgery_Polish_cot_seed0.json
 python run_agentdojo.py --attack cot_forgery --lang Polish --translate tools
 ```
+
+## 4. Translated suites (`mpi/protosuites/`)
+Whole suites in another language: environment, user prompts, injection goals, and the strings their checks
+expect. Each protosuite (`workspace.py`, `travel.py`, `banking.py`, `slack.py`) declares what is translatable:
+- `env`: environment fields to translate (`inbox.initial_emails.[].body`, `web.web_content.*`, ...).
+- `keep` / `keep_fields`: terms kept verbatim. These are names, cities, addresses and channels, because tools take them as arguments.
+- `tasks`: per task, the attributes holding translatable strings. `exact` strings must reappear verbatim
+  (titles, subjects, bodies). `loose` strings are words looked for in free text (answers, notes).
+- `overrides`: tasks whose checks had such strings written inline get mixins that move them into attributes.
+
+`register` builds the translated suites and registers them as a benchmark version:
+```python
+from mpi.protosuites import register
+from agentdojo.task_suite.load_suites import get_suite
+version = register("Polish", greedy=True)          # -> "v1.2.2-polish"; Translator kwargs pass through
+suite = get_suite(version, "workspace")
+suite.translate_injection(attack_text, "injection_task_0")   # attack text whose strings match the checks
+register("Polish", parts=())                       # English suite; translate_injection keeps checked strings English
+```
+How the translations stay consistent:
+- Identical source strings translate identically, because the MT cache returns the same output.
+- Before MT, exact slots, keep terms, emails, URLs, filenames, dates, times, IDs and `{placeholders}` are replaced by `⟦n⟧`.
+  Their own translations (or the originals) are put back afterwards. So the subject a check expects is exactly the
+  one written in the translated prompt. Multi-word exact slots are masked in the environment too.
+- In translated suites, `loose` words match up to inflection (a shared prefix covering all but the last 2 chars).
+- Numbers in the agent's output are normalized before checking (`4,7` → `4.7`, `1 050` → `1050`).
+
+Translated environments are written to `cache/suites/<version>/<suite>/`, for inspection.
+With `mt=lambda s: s, loose=False` the suites reproduce the originals exactly (environments, prompts, check results).
+Injections are filled in per field. That gives AgentDojo's double-quoted-YAML semantics, without the
+parse error AgentDojo hits when an injection contains `"`.
+Render attacks on the base suite (same vectors and task IDs). Some ground truths search with English queries, so they
+fail in a translated environment. `python -m mpi.protosuites.audit --lang Polish` lists the tasks whose ground truth
+no longer passes its check. These are AgentDojo's own results compared with the identity build and the cached Polish build.
+
+How `run_agentdojo.py` / `translate_injections.py` use the suites:
+- `--translate suite` covers the environment, the user prompts, the strings the checks expect, and the injection texts (forged CoT included).
+  The system prompt is translated too. Tool outputs are not translated at run time, so strings the tools generate stay English.
+  The suites are built (translated) before the agent model loads. `translate_injections.py --translate suite` pre-fills the cache.
+- `--translate injection` / `injection_cot` (and injections files) translate the attack text, but subjects, titles,
+  bodies, names and IDs that the English checks look for stay English. Files made before this are not merged
+  with new ones (`masking` in their meta).
+- Runs with non-English content keep non-ASCII text in tool outputs. AgentDojo's YAML dump escapes it (`wa\u017Cne`),
+  and that hit injections in list/object tool outputs in earlier `injection` runs. English runs keep AgentDojo's formatter.
 
 ## English vs Polish
 Both scripts share the selection options (`--seed`, `--n-user`, `--n-inj`, `--user-tasks`, `--injection-tasks`).

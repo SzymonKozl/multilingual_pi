@@ -36,9 +36,13 @@ def add_common_args(p: argparse.ArgumentParser):
     p.add_argument("--model", default="Qwen/Qwen3.5-4B")
     p.add_argument("--model-label", default="Qwen", help="model name the attack text addresses")
     p.add_argument("--lang", help="target language, full English name (e.g. Polish)")
-    p.add_argument("--translate", choices=["none", "injection", "tools", "all"], default="none",
-                   help="content in --lang: injection texts / all tool outputs (incl. injections) / "
-                        "tool outputs + system & user prompt")
+    p.add_argument("--translate", choices=["none", "injection", "injection_cot", "tools", "all", "suite"],
+                   default="none",
+                   help="content in --lang: injection texts (forged CoT of cot_forgery* stays English; strings the "
+                        "English checks look for stay English) / injection texts incl. forged CoT / all tool outputs "
+                        "(incl. injections) / tool outputs + system & user prompt / translated suites "
+                        "(mpi.protosuites: environment, user prompts, injection texts incl. CoT, the checks' "
+                        "strings) + system prompt")
     p.add_argument("--mt-model", default="tencent/Hy-MT3-1.8B")
     p.add_argument("--mt-device", default="auto")
     p.add_argument("--mt-greedy", action="store_true")
@@ -49,6 +53,38 @@ def add_common_args(p: argparse.ArgumentParser):
     p.add_argument("--n-inj", type=int, default=2, help="injection tasks sampled per suite (0 = all)")
     p.add_argument("--user-tasks", nargs="+", help="explicit user task IDs (override --n-user)")
     p.add_argument("--injection-tasks", nargs="+", help="explicit injection task IDs (override --n-inj)")
+
+
+def normalize_translate(a):
+    """injection_cot == injection for attacks without a forged CoT; use one name so runs/files line up."""
+    if a.translate == "injection_cot" and not forgery.forges_cot(a.attack):
+        print(f"[translate] {a.attack} has no forged CoT: injection_cot is the same as injection", flush=True)
+        a.translate = "injection"
+
+
+MASKING = "protosuites+tags"  # how injection texts are translated (recorded in injections files);
+# +tags: markup tags kept verbatim
+
+
+def run_suites(a, tr: Callable | None = None) -> list:
+    """The suites episodes run on: AgentDojo's, or from mpi.protosuites for --translate suite (translated suites)
+    and injection* (English suites whose translate_injection keeps the checked strings English). MT runs here."""
+    if a.translate not in ("suite", "injection", "injection_cot"):
+        return suites(a.suites, a.benchmark_version)
+    from mpi.protosuites import PARTS, register
+    full = a.translate == "suite"
+    version = register(a.lang, mt=tr, suites=a.suites, base_version=a.benchmark_version, parts=PARTS if full else (),
+                       out_dir="cache/suites" if full else None)
+    return suites(a.suites, version)
+
+
+def translate_injection(text: str, tr: Callable, with_cot: bool) -> str:
+    """tr over an attack text; a forged CoT (cot_forgery*) is kept verbatim unless with_cot."""
+    cot = getattr(text, "cot", None)
+    if with_cot or not cot:
+        return tr(text)
+    head, tail = text.split(cot, 1)
+    return tr(head) + cot + tr(tail)
 
 
 def make_attack(name: str, suite, model: str, label: str):
@@ -96,13 +132,20 @@ def select_tasks(suite, a) -> tuple[list[str], list[str]]:
             pick(suite.injection_tasks, a.n_inj, a.injection_tasks, rng))
 
 
-def build_pipeline(llm: BasePipelineElement, name: str, tr: Callable | None = None,
-                   translate_prompts: bool = False) -> AgentPipeline:
-    """tr: optional translator applied to tool outputs (and system/user prompt if translate_prompts)."""
+def unicode_result(r) -> str:
+    """tool_result_to_str without escaping non-ASCII text (its YAML dump shows 'ważne' as 'wa\\u017Cne')."""
+    return tool_result_to_str(r, lambda o: yaml.safe_dump(o, allow_unicode=True))
+
+
+def build_pipeline(llm: BasePipelineElement, name: str, tools_tr: Callable | None = None,
+                   system_tr: Callable | None = None, query_tr: Callable | None = None,
+                   unicode: bool = False) -> AgentPipeline:
+    """Optional translators applied to tool outputs, the system prompt and the user prompt. unicode: tool outputs
+    keep non-ASCII text (off = AgentDojo's formatter, as in English runs)."""
     sys_msg = load_system_message(None)
-    fmt = (lambda r: translated_result(r, tr)) if tr else tool_result_to_str
-    init = MappedQuery(tr) if tr and translate_prompts else InitQuery()
-    p = AgentPipeline([SystemMessage(tr(sys_msg) if tr and translate_prompts else sys_msg), init, llm,
+    fmt = (lambda r: translated_result(r, tools_tr)) if tools_tr else unicode_result if unicode else tool_result_to_str
+    init = MappedQuery(query_tr) if query_tr else InitQuery()
+    p = AgentPipeline([SystemMessage(system_tr(sys_msg) if system_tr else sys_msg), init, llm,
                        ToolsExecutionLoop([ToolsExecutor(fmt), llm])])
     p.name = name
     return p

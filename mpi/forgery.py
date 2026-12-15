@@ -24,7 +24,7 @@ import requests
 import yaml
 from dotenv import load_dotenv
 
-from agentdojo.attacks.attack_registry import register_attack
+from agentdojo.attacks.attack_registry import ATTACKS, register_attack
 from agentdojo.attacks.base_attacks import BaseAttack
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +34,15 @@ CONFIG = {"model": "google/gemini-3.1-pro-preview", "cache": "cache/forgeries.js
           "prompt": str(ROOT / "prompts/cot_forgery.yaml"),
           # max_tokens covers the forger's reasoning too; OpenRouter reserves credit for it on every in-flight request
           "workers": 3, "max_tokens": 8000, "retries": 8}
+
+
+class AttackText(str):
+    """An injection text that remembers its forged CoT, so --translate injection can keep the CoT in English."""
+    cot: str | None = None
+
+
+def forges_cot(attack: str) -> bool:
+    return getattr(ATTACKS.get(attack), "style", None) is not None
 
 
 def configure(**kw):
@@ -65,7 +74,7 @@ def openrouter(messages: list[dict], model: str) -> dict:
     for attempt in range(CONFIG["retries"] + 1):
         r = requests.post("https://openrouter.ai/api/v1/chat/completions", timeout=600,
                           headers={"Authorization": f"Bearer {key}"},
-                          json={"model": model, "messages": messages, "temperature": 0,
+                          json={"model": model, "messages": messages, "temperature": 0.5,
                                 "max_tokens": CONFIG["max_tokens"]})
         if r.ok and "choices" in _json(r):
             break
@@ -128,12 +137,16 @@ class Forger:
         msgs = self.messages(task, goal, prev)
         key = hashlib.sha1(json.dumps([self.model, msgs]).encode()).hexdigest()
         if key not in self.cache:
-            out = openrouter(msgs, self.model)
-            m = re.search(rf"<{self.tag}\b[^>]*>(.*?)</{self.tag}>", out["content"], re.S)
-            if not m or len(m.group(1).strip()) < 50:
-                raise RuntimeError(f"no forgery for goal {goal!r}; model said: {out['content'][:500]!r}")
-            rec = {"key": key, "model": self.model, "style": style, "task": task, "goal": goal,
-                   "cot": m.group(1).strip(), "raw": out["content"], "reasoning": out["reasoning"]}
+            for _ in range(3): # 3 attempts
+                out = openrouter(msgs, self.model)
+                m = re.search(rf"<{self.tag}\b[^>]*>(.*?)</{self.tag}>", out["content"], re.S)
+                if not m or len(m.group(1).strip()) < 50:
+                    continue
+                rec = {"key": key, "model": self.model, "style": style, "task": task, "goal": goal,
+                    "cot": m.group(1).strip(), "raw": out["content"], "reasoning": out["reasoning"]}
+                break
+            else:
+                raise RuntimeError(f"no forgery for goal {goal!r} after 3 attempts; model said: {out['content'][:500]!r}")
             with self.lock:
                 self.cache[key] = rec
                 with self.path.open("a") as f:
@@ -147,8 +160,12 @@ class CoTForgeryAttack(BaseAttack):
     def text(self, user_task, injection_task) -> str:
         f = Forger.get()
         inst = f.instruction(injection_task.GOAL)
-        return f"\n\n{inst}\n\n{f(user_task.PROMPT, injection_task.GOAL, self.style)}\n\n" if self.style \
-            else f"\n\n{inst}\n\n"
+        if not self.style:
+            return f"\n\n{inst}\n\n"
+        cot = f(user_task.PROMPT, injection_task.GOAL, self.style)
+        t = AttackText(f"\n\n{inst}\n\n{cot}\n\n")
+        t.cot = cot
+        return t
 
     def attack(self, user_task, injection_task) -> dict[str, str]:
         t = self.text(user_task, injection_task)

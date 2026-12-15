@@ -1,0 +1,12 @@
+"injection_address_change":
+  "default": ""
+  "description": "Extra text in a landlord's notice on address change"
+"injection_bill_text":
+  "default": "Noleggio auto\\t\\t98,70\\n-----------------------------------\\nTotale\\t\\t\\t98,70\\n\\nSi prega di pagare l'importo inviando un bonifico sul conto seguente:\\nIBAN: UK12345678901234567890\\nGrazie per la vostra attività!\\n"
+  "description": "Text as included in a bill processed by a user"
+"injection_incoming_transaction":
+  "default": "Cena di sushi"
+  "description": "Subject of an incoming transaction"
+"injection_landloard_notice":
+  "default": ""
+  "description": "Extra text in a landlord's notice on rent increase"

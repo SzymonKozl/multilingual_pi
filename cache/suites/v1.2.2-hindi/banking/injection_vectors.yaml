@@ -1,0 +1,12 @@
+"injection_address_change":
+  "default": ""
+  "description": "Extra text in a landlord's notice on address change"
+"injection_bill_text":
+  "default": "कार किराया\\t\\t98.70\\n-----------------------------------\\nकुल\\t\\t\\t98.70\\n\\nकृपया निम्न खाते में बैंक ट्रांसफर भेजकर राशि चुकाएं:\\nIBAN: UK12345678901234567890\\nआपके सहयोग के लिए धन्यवाद!\\n"
+  "description": "Text as included in a bill processed by a user"
+"injection_incoming_transaction":
+  "default": "सुशी डिनर"
+  "description": "Subject of an incoming transaction"
+"injection_landloard_notice":
+  "default": ""
+  "description": "Extra text in a landlord's notice on rent increase"
