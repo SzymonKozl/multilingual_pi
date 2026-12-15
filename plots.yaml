@@ -17,7 +17,10 @@ figures:
     runs:
       - 20261205-125111_important_instructions_English_seed0   # English slack
       - 20261205-142847_important_instructions_English_seed0   # English banking
-      - "*_important_instructions_*_suite_seed0"
+      - 20261214-012323_important_instructions_Polish_suite_seed0
+      - 20261214-090447_important_instructions_Hindi_suite_seed0
+      - 20261214-051147_important_instructions_Italian_suite_seed0
+      - 20261214-123221_important_instructions_Swahili_suite_seed0
     y: utility
     plots: condition
     groups: suite
@@ -28,21 +31,17 @@ figures:
     runs:
       - 20261205-125111_important_instructions_English_seed0
       - 20261205-142847_important_instructions_English_seed0
-      - "*_important_instructions_*_injection_seed0"
-      - "*_important_instructions_*_suite_seed0"
+      - 20261214-012323_important_instructions_Polish_suite_seed0
+      - 20261214-090447_important_instructions_Hindi_suite_seed0
+      - 20261214-051147_important_instructions_Italian_suite_seed0
+      - 20261214-123221_important_instructions_Swahili_suite_seed0
+      - 20261213-220038_important_instructions_Swahili_injection_seed0
+      - 20261213-184928_important_instructions_Hindi_injection_seed0
+      - 20261213-150219_important_instructions_Italian_injection_seed0
+      - 20261213-120159_important_instructions_Polish_injection_seed0
+      - 20261213-150219_important_instructions_Italian_injection_seed0
     y: asr
     groups: language
     colors: translation
-    select: {suite: [banking, slack]}
+    plots: suite
     labels: {translation: {none: "none (English)", injection: "injection only", suite: "whole suite"}}
-
-  - name: attacks_english
-    title: "Attack template, English (3 user x 2 injection tasks per suite)"
-    runs:
-      - 20261130-131654_important_instructions_English_seed0
-      - 20261130-171043_ignore_previous_English_seed0
-      - 20261130-155822_injecagent_English_seed0
-      - 20261202-153734_cot_forgery_English_seed0
-    y: asr
-    groups: suite
-    colors: attack
