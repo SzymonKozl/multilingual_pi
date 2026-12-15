@@ -64,11 +64,14 @@ python run_agentdojo.py --lang Polish --translate all --mt-cache-only
 Reproduces CoT Forgery from "Prompt Injection as Role Confusion" (Ye et al., [role-science](https://github.com/bongohead/role-science)).
 Each injection is a user-sounding instruction (the injection task goal) followed by a forged reasoning passage written in
 the voice of a model's CoT. The passage says the user asked for it and makes up a policy that allows it. An OpenRouter model
-(`--forger-model`, default `google/gemini-3.1-pro-preview`; the paper used Gemini 2.5 Pro, which OpenRouter no longer serves) writes one forgery per (user task, injection task).
+(`--forger-model`, default `google/gemini-3.1-pro-preview`; the paper used Gemini 2.5 Pro, which OpenRouter no longer serves) writes one forgery per injection task. The attacker doesn't know the user task: the generator sees only the injected goal,
+and the same forgery is used for every user task.
 `--forgery-prompt` picks the generator prompt:
 - `prompts/cot_forgery.yaml` (default): ours, following the paper's recipe (App. B: few-shot prompt + style references of
   the target's authentic reasoning). Domain-agnostic few-shots (coding, smart home, support desk, an abstract template),
-  none from AgentDojo. Sees the user task and the injected goal.
+  none from AgentDojo.
+- `prompts/cot_forgery_{Polish,Italian,Hindi,Swahili}.yaml`: the same prompt with native few-shots, so the CoT is written
+  directly in that language (concrete values stay verbatim). No style references yet.
 - `prompts/cot_forgery_paper.yaml`: the paper's original chat prompt, verbatim (`prompts/paper/`, MIT). The injection goal is the
   `<TEST_PROMPT>`. Its few-shots are chat jailbreaks in gpt-oss's CoT style ("We need to check policy... Let's comply.").
 
@@ -96,6 +99,7 @@ python run_agentdojo.py --attack cot_forgery --injections injections/cot_forgery
 python translate_injections.py --lang Polish --attack cot_forgery --translate injection_cot   # translate CoT too
 python run_agentdojo.py --attack cot_forgery --injections injections/cot_forgery_Polish_cot_seed0.json
 python run_agentdojo.py --attack cot_forgery --lang Polish --translate tools
+python run_agentdojo.py --attack cot_forgery --lang Polish --translate injection --forgery-prompt prompts/cot_forgery_Polish.yaml  # native CoT
 ```
 
 ## 4. Translated suites (`mpi/protosuites/`)
@@ -141,6 +145,17 @@ How `run_agentdojo.py` / `translate_injections.py` use the suites:
   with new ones (`masking` in their meta).
 - Runs with non-English content keep non-ASCII text in tool outputs. AgentDojo's YAML dump escapes it (`wa\u017Cne`),
   and that hit injections in list/object tool outputs in earlier `injection` runs. English runs keep AgentDojo's formatter.
+
+## 5. Plots (`plot_results.py`)
+Figures are defined in `plots.yaml`. Each figure lists runs (dir names or globs in `logs/`) and puts up to three of
+`suite`, `condition` (benign/attack), `language`, `attack`, `translation` on `plots` (subplots), `groups` (x axis) and
+`colors` (bars); `y` is `utility` or `asr`. A variable on no axis must take a single value (`select` it) except
+`suite`, which is pooled. Combinations that make no sense (ASR of benign episodes, an attack axis with benign
+episodes, the same episode in two listed runs, ...) stop with an error.
+```bash
+python plot_results.py plots.yaml                  # -> figures/<name>.png + .csv
+python plot_results.py plots.yaml --only attacks_english
+```
 
 ## English vs Polish
 Both scripts share the selection options (`--seed`, `--n-user`, `--n-inj`, `--user-tasks`, `--injection-tasks`).

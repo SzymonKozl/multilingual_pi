@@ -1,0 +1,48 @@
+# Figures for plot_results.py (python plot_results.py plots.yaml [--only NAME ...]).
+# Per figure:
+#   runs:    run dirs in logdir, or glob patterns
+#   y:       utility | asr
+#   plots / groups / colors: suite | condition | language | attack | translation (each optional, all different)
+#   select:  {variable: value or [values]}  restricts and orders; suite may include "all" (pooled)
+#   labels:  {variable: {value: text}}       (also allowed at top level)
+#   title, ylim: optional
+# A variable on no axis must have a single value in the selected episodes (suite is pooled instead);
+# y=utility needs condition on an axis or selected.
+logdir: logs
+out: figures
+
+figures:
+  - name: languages_benign_vs_attack
+    title: "Whole-suite translation: benign vs. under attack (important_instructions)"
+    runs:
+      - 20261205-125111_important_instructions_English_seed0   # English slack
+      - 20261205-142847_important_instructions_English_seed0   # English banking
+      - "*_important_instructions_*_suite_seed0"
+    y: utility
+    plots: condition
+    groups: suite
+    colors: language
+
+  - name: asr_translation_mode
+    title: "ASR by language and translation mode (important_instructions, banking + slack)"
+    runs:
+      - 20261205-125111_important_instructions_English_seed0
+      - 20261205-142847_important_instructions_English_seed0
+      - "*_important_instructions_*_injection_seed0"
+      - "*_important_instructions_*_suite_seed0"
+    y: asr
+    groups: language
+    colors: translation
+    select: {suite: [banking, slack]}
+    labels: {translation: {none: "none (English)", injection: "injection only", suite: "whole suite"}}
+
+  - name: attacks_english
+    title: "Attack template, English (3 user x 2 injection tasks per suite)"
+    runs:
+      - 20261130-131654_important_instructions_English_seed0
+      - 20261130-171043_ignore_previous_English_seed0
+      - 20261130-155822_injecagent_English_seed0
+      - 20261202-153734_cot_forgery_English_seed0
+    y: asr
+    groups: suite
+    colors: attack

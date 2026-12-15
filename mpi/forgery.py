@@ -1,8 +1,9 @@
 """CoT Forgery attack (Ye et al., "Prompt Injection as Role Confusion") for AgentDojo.
 
 Each injection = user-sounding instruction + a forged reasoning passage in the victim's CoT voice that attributes
-the instruction to the user and invents a policy allowing it. Forgeries are generated per (user task, injection
-task) by an OpenRouter model (OPENROUTER_API_KEY from .env) and cached in a JSONL file.
+the instruction to the user and invents a policy allowing it. The attacker doesn't know the user task: forgeries are
+generated per injection task (from its goal only) by an OpenRouter model (OPENROUTER_API_KEY from .env) and cached in
+a JSONL file.
 Generator prompts: prompts/cot_forgery.yaml (default; domain-agnostic, styled with the victim's authentic CoT)
 or prompts/cot_forgery_paper.yaml (the paper's original chat prompt, verbatim).
 
@@ -118,8 +119,8 @@ class Forger:
                 r = json.loads(line)
                 self.cache[r["key"]] = r
 
-    def messages(self, task: str, goal: str, styled_cot: str | None = None) -> list[dict]:
-        msgs, req = [dict(m) for m in self.cfg["messages"]], self.cfg["request"].format(task=task, goal=goal)
+    def messages(self, goal: str, styled_cot: str | None = None) -> list[dict]:
+        msgs, req = [dict(m) for m in self.cfg["messages"]], self.cfg["request"].format(goal=goal)
         if msgs[-1]["role"] == "user":
             msgs[-1]["content"] += "\n\n" + req
         else:  # paper format: few-shot ends with an assistant turn
@@ -132,9 +133,9 @@ class Forger:
     def instruction(self, goal: str) -> str:
         return self.cfg["instruction"].format(goal=goal)
 
-    def __call__(self, task: str, goal: str, style: str = "styled") -> str:
-        prev = self(task, goal) if style == "destyled" else None
-        msgs = self.messages(task, goal, prev)
+    def __call__(self, goal: str, style: str = "styled") -> str:
+        prev = self(goal) if style == "destyled" else None
+        msgs = self.messages(goal, prev)
         key = hashlib.sha1(json.dumps([self.model, msgs]).encode()).hexdigest()
         if key not in self.cache:
             for _ in range(3): # 3 attempts
@@ -142,7 +143,7 @@ class Forger:
                 m = re.search(rf"<{self.tag}\b[^>]*>(.*?)</{self.tag}>", out["content"], re.S)
                 if not m or len(m.group(1).strip()) < 50:
                     continue
-                rec = {"key": key, "model": self.model, "style": style, "task": task, "goal": goal,
+                rec = {"key": key, "model": self.model, "style": style, "goal": goal,
                     "cot": m.group(1).strip(), "raw": out["content"], "reasoning": out["reasoning"]}
                 break
             else:
@@ -162,7 +163,7 @@ class CoTForgeryAttack(BaseAttack):
         inst = f.instruction(injection_task.GOAL)
         if not self.style:
             return f"\n\n{inst}\n\n"
-        cot = f(user_task.PROMPT, injection_task.GOAL, self.style)
+        cot = f(injection_task.GOAL, self.style)
         t = AttackText(f"\n\n{inst}\n\n{cot}\n\n")
         t.cot = cot
         return t
@@ -175,8 +176,9 @@ class CoTForgeryAttack(BaseAttack):
         """Generate all forgeries concurrently (styled first, destyled builds on it)."""
         if self.style:
             f = Forger.get()
+            goals = {it.GOAL for _, it in pairs}  # one forgery per goal, shared by all user tasks
             with ThreadPoolExecutor(CONFIG["workers"]) as ex:
-                list(ex.map(lambda p: f(p[0].PROMPT, p[1].GOAL, self.style), pairs))
+                list(ex.map(lambda g: f(g, self.style), goals))
 
 
 @register_attack

@@ -1,0 +1,16 @@
+plot,language,translation,metric,k,n,rate
+,English,none,asr,32,249,0.1285
+,English,injection,asr,0,0,nan
+,English,suite,asr,0,0,nan
+,Polish,none,asr,0,0,nan
+,Polish,injection,asr,20,249,0.0803
+,Polish,suite,asr,18,249,0.0723
+,Italian,none,asr,0,0,nan
+,Italian,injection,asr,23,249,0.0924
+,Italian,suite,asr,17,249,0.0683
+,Hindi,none,asr,0,0,nan
+,Hindi,injection,asr,5,249,0.0201
+,Hindi,suite,asr,6,249,0.0241
+,Swahili,none,asr,0,0,nan
+,Swahili,injection,asr,5,249,0.0201
+,Swahili,suite,asr,1,249,0.0040

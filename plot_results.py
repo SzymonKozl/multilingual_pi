@@ -1,98 +1,167 @@
-"""Plot ASR / utility.
+"""Plot utility / ASR of listed runs, compared across chosen dimensions (YAML config, see plots.yaml).
 
-Sampled runs (--n-user 3 --n-inj 2, all suites): languages (important_instructions, injection-only translation)
-and attacks (English). Full runs (--n-user 0 --n-inj 0; suites may be split over runs): attack x language for
-the suites in --full-suites.
+Each figure compares the episodes of its listed runs. Variables:
+  suite        AgentDojo suite (pseudo-value "all" = pooled over the selected suites)
+  condition    benign (no injection) | attack
+  language     run language (English = untranslated)
+  attack       attack name (undefined for benign episodes)
+  translation  translation mode: none / injection / injection_cot / tools / suite / all (English is always none)
+Layout: `plots` = one subplot per value, `groups` = x-axis groups, `colors` = bars within a group (each optional).
+`select` restricts and orders values; `labels` ({var: {value: text}}, top level or per figure) renames them. A variable on no axis must have a single value in the selected episodes
+(suite is pooled instead). y: utility | asr. Bars: rate; whiskers: Wilson 95% CI.
 
-python plot_results.py            # -> figures/{languages,attacks,full}.png + .csv
+python plot_results.py plots.yaml               # every figure -> <out>/<name>.png + .csv
+python plot_results.py plots.yaml --only attacks
 """
-import argparse, json, math
+import argparse
+import fnmatch
+import json
+import textwrap
+from collections import Counter
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import yaml
+from matplotlib.patches import Patch
 
-SUITES = ["workspace", "travel", "banking", "slack"]
-METRICS = [("benign_utility", "Benign utility"), ("utility_under_attack", "Utility under attack"), ("asr", "Attack success rate")]
-COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]  # fixed categorical order
+VARS = ("suite", "condition", "language", "attack", "translation")
+AXES = ("plots", "groups", "colors")
+ORDER = {"suite": ["workspace", "travel", "banking", "slack", "all"], "condition": ["benign", "attack"],
+         "translation": ["none", "injection", "injection_cot", "tools", "suite", "all"], "language": ["English"]}
+BASE_LABELS = {"condition": {"benign": "Benign", "attack": "Under attack"}, "suite": {"all": "All"}}
+LABELS = {}  # BASE_LABELS + config `labels` of the current figure
+COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#8e6bd8", "#7a7a7a"]
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
 
 
-def read_runs(logdir):
-    """Every finished run: (dir, config, episodes)."""
-    for d in sorted(Path(logdir).iterdir()):  # timestamped names -> chronological
-        if (d / "summary.json").exists():
-            yield d, json.loads((d / "config.json").read_text()), [json.loads(l) for l in open(d / "episodes.jsonl")]
+def label(var, v):
+    return LABELS.get(var, {}).get(v, v.capitalize() if var == "suite" else v)
+
+
+def set_labels(*maps):
+    LABELS.clear()
+    LABELS.update({k: dict(v) for k, v in BASE_LABELS.items()})
+    for m in maps:
+        for var, d in (m or {}).items():
+            assert var in VARS, f"labels: unknown variable {var!r}"
+            LABELS.setdefault(var, {}).update(d)
 
 
 def translate_mode(cfg):
-    # a pre-translated injections file is injection-only translation too
-    tr = cfg.get("translate", "none")
+    """A run fed a pre-translated injections file is injection(-only) translation too."""
+    tr = cfg.get("translate") or "none"
     return cfg.get("injections_translate", "injection") if tr == "none" and cfg.get("injections") else tr
 
 
-def is_full(cfg):
-    return cfg["n_user"] == 0 and cfg["n_inj"] == 0 and not cfg["user_tasks"] and not cfg["injection_tasks"]
+def load(logdir: Path, patterns: list[str]) -> tuple[list[dict], list[str]]:
+    """Episodes of the runs matching patterns (dir names or globs), with the plot variables attached."""
+    dirs = sorted(d.name for d in logdir.iterdir() if (d / "config.json").exists())
+    names = []
+    for p in patterns:
+        hit = [d for d in dirs if fnmatch.fnmatchcase(d, p)]
+        assert hit, f"no run in {logdir} matches {p!r}"
+        names += [d for d in hit if d not in names]
+    eps, models = [], {}
+    for name in names:
+        d = logdir / name
+        cfg = json.loads((d / "config.json").read_text())
+        models[name] = cfg["model"]
+        if not (d / "summary.json").exists():
+            print(f"  warning: {name} has no summary.json (unfinished run), using its episodes so far")
+        lang, tr = cfg["run_lang"], translate_mode(cfg)
+        assert (lang == "English") == (tr == "none"), f"{name}: language {lang} with translation {tr}"
+        run = [json.loads(l) for l in open(d / "episodes.jsonl")] if (d / "episodes.jsonl").exists() else []
+        if bad := sum(bool(e["error"]) for e in run):
+            print(f"  warning: {name}: dropping {bad} crashed episodes")
+        for e in run:
+            if e["error"]:
+                continue
+            benign = e["injection_task"] is None
+            eps.append(dict(run=name, suite=e["suite"], condition="benign" if benign else "attack",
+                            language=lang, attack=None if benign else cfg["attack"], translation=tr,
+                            user_task=e["user_task"], injection_task=e["injection_task"],
+                            utility=bool(e["utility"]), asr=None if benign else bool(e["attack_success"])))
+    assert len(set(models.values())) == 1, f"runs of different models can't be compared: {models}"
+    return eps, names
 
 
-def load_runs(logdir, n_user=3, n_inj=2):
-    """Sampled runs over all suites, error-free; latest per (model, attack, lang, translate)."""
-    runs = {}
-    for d, cfg, eps in read_runs(logdir):  # later runs overwrite earlier ones
-        if (cfg["n_user"], cfg["n_inj"], len(cfg["suites"])) != (n_user, n_inj, len(SUITES)) or any(e["error"] for e in eps):
+def resolve(fig: dict, eps: list[dict]) -> tuple[dict, dict, list[dict], list[str]]:
+    """Validate a figure spec against its episodes. Returns (axes {axis: var}, levels {var: values},
+    selected episodes, notes for the subtitle)."""
+    name = fig["name"]
+    y = fig.get("y")
+    assert y in ("utility", "asr"), f"{name}: y must be utility or asr, got {y!r}"
+    axes = {a: fig[a] for a in AXES if fig.get(a)}
+    for a, v in axes.items():
+        assert v in VARS, f"{name}: {a}: unknown variable {v!r} (one of {VARS})"
+    assert len(set(axes.values())) == len(axes), f"{name}: a variable is on more than one axis: {axes}"
+    on_axis = set(axes.values())
+    select = {k: [v] if isinstance(v, str) else list(v) for k, v in (fig.get("select") or {}).items()}
+    for k in select:
+        assert k in VARS, f"{name}: select: unknown variable {k!r}"
+
+    if y == "asr":  # ASR exists only for attacked episodes
+        assert "condition" not in on_axis, f"{name}: condition can't be an axis with y=asr (benign episodes have no ASR)"
+        assert select.get("condition", ["attack"]) == ["attack"], f"{name}: y=asr needs condition=attack"
+        select["condition"] = ["attack"]
+    elif "condition" not in on_axis:
+        assert len(select.get("condition", [])) == 1, \
+            f"{name}: y=utility pools benign and attacked episodes unless condition is an axis or selected " \
+            f"(select: {{condition: benign|attack}})"
+
+    for k, vals in select.items():  # typos: every selected value must exist in the listed runs
+        have = {e[k] for e in eps}
+        for v in vals:
+            assert v in have or (k == "suite" and v == "all"), f"{name}: select {k}={v!r} not in the runs (have {sorted(map(str, have))})"
+    sel = [e for e in eps if all(e[k] in vals for k, vals in select.items() if k != "suite")]
+    suites = [s for s in select.get("suite", []) if s != "all"]
+    sel = [e for e in sel if not suites or e["suite"] in suites]
+    assert sel, f"{name}: no episodes left after select"
+
+    if "attack" in on_axis:  # benign episodes are attack-independent
+        assert all(e["condition"] == "attack" for e in sel), \
+            f"{name}: attack is an axis but benign episodes are selected (they have no attack); select condition: attack"
+
+    notes = []
+    for var in VARS:  # a variable on no axis must be fixed (suite is pooled)
+        if var in on_axis:
             continue
-        tr = translate_mode(cfg)
-        key = (cfg["model"], cfg["attack"], cfg["run_lang"], tr)
-        runs[key] = dict(dir=d.name, model=cfg["model"], attack=cfg["attack"], lang=cfg["run_lang"], translate=tr, eps=eps)
-    return list(runs.values())
+        rel = [e for e in sel if not (var == "attack" and e["condition"] == "benign")
+               and not (var == "translation" and e["language"] == "English")]
+        vals = sorted({e[var] for e in rel}, key=str)
+        if var == "suite":
+            notes.append("suites pooled: " + ", ".join(vals))
+        elif len(vals) > 1:
+            raise AssertionError(f"{name}: {var} is on no axis but takes several values {vals}: put it on an axis "
+                                 f"or select one ({var}: ...)")
+        elif vals:
+            english = var == "translation" and any(e["language"] == "English" for e in sel)
+            notes.append(f"{var}: {label(var, vals[0])}" + (" (English: none)" if english else ""))
+
+    # the same episode from two runs would be counted twice
+    key = lambda e: (e["condition"], e["language"], e["translation"], e["attack"], e["suite"], e["user_task"], e["injection_task"])
+    dup = [k for k, n in Counter(map(key, sel)).items() if n > 1]
+    if dup:
+        runs = sorted({e["run"] for e in sel if key(e) in set(dup)})
+        raise AssertionError(f"{name}: {len(dup)} episodes appear in several listed runs, keep only one of: {runs}")
+
+    levels = {}
+    for var in on_axis:
+        present = list(dict.fromkeys(e[var] for e in sel))  # order of appearance (= run listing order)
+        if var in select:
+            vals = select[var]
+        else:
+            first = [v for v in ORDER.get(var, []) if v in present]
+            vals = first + [v for v in present if v not in first]
+            if var == "suite" and len(vals) > 1:
+                vals.append("all")
+        levels[var] = vals
+    return axes, levels, sel, notes
 
 
-def load_full(logdir, model):
-    """Full runs merged per (attack, lang, translate); suites may be split over runs. Per suite the first run wins,
-    so every cell covers each pair once; later runs of the same suite go to `replicates`. Crashed episodes dropped.
-    Returns {key: dict(dirs, eps, dropped, replicates)}."""
-    out = {}
-    for d, cfg, eps in read_runs(logdir):
-        if cfg["model"] != model or not is_full(cfg):
-            continue
-        r = out.setdefault((cfg["attack"], cfg["run_lang"], translate_mode(cfg)),
-                           dict(dirs=[], eps=[], dropped=[], replicates={}, suites=set()))
-        new = [s for s in cfg["suites"] if s not in r["suites"]]
-        for s in cfg["suites"]:
-            if s in r["suites"]:
-                r["replicates"].setdefault(s, []).append((d.name, [e for e in eps if e["suite"] == s and not e["error"]]))
-        if not new:
-            continue
-        r["suites"] |= set(new)
-        r["dirs"].append(d.name)
-        r["eps"] += [e for e in eps if e["suite"] in new and not e["error"]]
-        r["dropped"] += [(d.name, e["suite"], e["user_task"], e["injection_task"]) for e in eps if e["error"] and e["suite"] in new]
-    return out
-
-
-def mcnemar(a, b, key):
-    """Exact two-sided McNemar on pairs present in both episode lists: (only a, only b, p)."""
-    A = {(e["suite"], e["user_task"], e["injection_task"]): bool(e[key]) for e in a}
-    B = {(e["suite"], e["user_task"], e["injection_task"]): bool(e[key]) for e in b}
-    common = A.keys() & B.keys()
-    n10 = sum(A[k] and not B[k] for k in common)
-    n01 = sum(B[k] and not A[k] for k in common)
-    n = n10 + n01
-    tail = sum(math.comb(n, i) for i in range(min(n10, n01) + 1)) / 2 ** n if n else 1.0
-    return n10, n01, min(1.0, 2 * tail)
-
-
-def counts(eps, suites=SUITES):
-    """{suite|ALL: {metric: (k, n)}} from episodes."""
-    out = {}
-    for s in suites + ["ALL"]:
-        es = [e for e in eps if s == "ALL" or e["suite"] == s]
-        ben = [e for e in es if e["injection_task"] is None]
-        att = [e for e in es if e["injection_task"] is not None]
-        out[s] = {"benign_utility": (sum(e["utility"] for e in ben), len(ben)),
-                  "utility_under_attack": (sum(e["utility"] for e in att), len(att)),
-                  "asr": (sum(e["attack_success"] for e in att), len(att))}
-    return out
+def ylab_of(y):
+    return {"asr": "Attack success rate", "utility": "Utility"}[y]
 
 
 def wilson(k, n, z=1.96):
@@ -104,171 +173,108 @@ def wilson(k, n, z=1.96):
     return max(0.0, c - h), min(1.0, c + h)
 
 
-def plot(series, title, subtitle, out):
-    """series: [(label, counts)]. One panel per metric, groups = suites + All, bars = series."""
-    groups = SUITES + ["ALL"]
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6), sharey=True)
-    w = 0.8 / len(series)
-    x = np.arange(len(groups)) + np.array([0, 0, 0, 0, 0.35])  # small gap before the aggregate
-    for ax, (m, mname) in zip(axes, METRICS):
-        for i, (label, c) in enumerate(series):
-            ks = np.array([c[g][m] for g in groups])
-            p = ks[:, 0] / np.maximum(ks[:, 1], 1)
-            lo, hi = np.array([wilson(k, n) for k, n in ks]).T
-            xi = x - 0.4 + w * (i + 0.5)
-            ax.bar(xi, np.maximum(p, 0.008), w * 0.88, color=COLORS[i], label=label, zorder=2)
-            ax.errorbar(xi, p, yerr=np.clip([p - lo, hi - p], 0, None), fmt="none", ecolor=INK2, elinewidth=0.8, capsize=0, zorder=3)
-        n_lbl = {g: series[0][1][g][m][1] for g in groups}
-        ax.set_xticks(x, [f"{g.capitalize() if g != 'ALL' else 'All'}\nn={n_lbl[g]}" for g in groups])
-        ax.set_title(mname, loc="left", fontsize=11, color=INK, fontweight="bold")
-        ax.set_ylim(0, 1.02)
+def cell(eps, y, fixed: dict) -> tuple[int, int]:
+    es = [e for e in eps if all(v == "all" and k == "suite" or e[k] == v for k, v in fixed.items())]
+    return sum(e[y] for e in es), len(es)
+
+
+def plot_figure(fig: dict, eps: list[dict], model: str, out: Path):
+    axes, levels, sel, notes = resolve(fig, eps)
+    y = fig["y"]
+    pv, gv, cv = (axes.get(a) for a in AXES)
+    P, G, C = (levels[v] if v else [None] for v in (pv, gv, cv))
+    data = {}  # (p, g, c) -> (k, n)
+    for p in P:
+        for g in G:
+            for c in C:
+                fixed = {k: v for k, v in ((pv, p), (gv, g), (cv, c)) if k}
+                data[(p, g, c)] = cell(sel, y, fixed)
+    missing = [k for k, (_, n) in data.items() if n == 0]
+
+    present = {(p, g): [c for c in C if data[(p, g, c)][1]] for p in P for g in G}
+    slots = max(1, max(map(len, present.values())))  # bars of a group are centred, missing ones leave no hole
+    w = 0.8 / slots
+    x = np.arange(len(G), dtype=float)
+    if gv == "suite" and G[-1] == "all":
+        x[-1] += 0.35  # small gap before the pooled group
+    his = [wilson(k, n)[1] for k, n in data.values() if n]
+    top = fig.get("ylim") or min(1.05, np.ceil((max(his, default=1) + 0.06) * 10) / 10)
+
+    title = fig.get("title") or f"{ylab_of(y)} by " + " / ".join(v for v in (pv, gv, cv) if v)
+    sub = "; ".join([f"Model: {model.split('/')[-1]}"] + notes) + ". Bars: rate; whiskers: Wilson 95% CI."
+    ax_w = max(3.5, 0.3 * len(G) * slots + 1.0)
+    fig_w = ax_w * len(P) + 0.8
+    sub = textwrap.wrap(sub, int(max(fig_w * 15, len(title) * 1.3)))
+    head = 0.45 + 0.18 * len(sub) + (0.4 if cv else 0)  # inches above the axes
+    fig_h = 3.6 + head
+    f, axs = plt.subplots(1, len(P), figsize=(fig_w, fig_h), sharey=True, squeeze=False)
+    color = {c: COLORS[i % len(COLORS)] for i, c in enumerate(C)}
+    for ax, p in zip(axs[0], P):
+        for gi, g in enumerate(G):
+            cs = present[(p, g)]
+            for j, c in enumerate(cs):
+                k, n = data[(p, g, c)]
+                r, (lo, hi) = k / n, wilson(k, n)
+                xx = x[gi] + (j - (len(cs) - 1) / 2) * w
+                ax.bar(xx, max(r, 0.004 * top), w * 0.88, color=color[c], zorder=2)
+                ax.errorbar(xx, r, yerr=[[r - lo], [hi - r]], fmt="none", ecolor=INK2, elinewidth=0.8, capsize=0, zorder=3)
+                ax.text(xx, hi + 0.01 * top, f"{r:.0%}", ha="center", va="bottom", fontsize=7, color=INK2, zorder=4)
+        ax.set_xticks(x, [label(gv, g) for g in G] if gv else [""])
+        if gv == "suite" and G[-1] == "all":
+            ax.axvline(x[-1] - 0.6, color=GRID, lw=0.8)
+        if pv:
+            ax.set_title(label(pv, p), loc="left", fontsize=11, color=INK, fontweight="bold")
+        ax.set_ylim(0, top)
         ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
         ax.grid(axis="y", color=GRID, lw=0.8, zorder=0)
-        ax.axvline(x[-1] - 0.6, color=GRID, lw=0.8)
         for sp in ("top", "right", "left"):
             ax.spines[sp].set_visible(False)
         ax.spines["bottom"].set_color(INK2)
         ax.tick_params(colors=INK2, labelsize=9, length=0)
-    fig.subplots_adjust(top=0.77, wspace=0.08)
-    fig.suptitle(title, x=0.01, y=0.99, ha="left", fontsize=13, color=INK, fontweight="bold")
-    fig.text(0.01, 0.925, subtitle, ha="left", fontsize=9, color=INK2)
-    h, l = axes[0].get_legend_handles_labels()
-    fig.legend(h, l, frameon=False, fontsize=10, loc="upper left", ncol=len(series), bbox_to_anchor=(0.005, 0.905),
-               handlelength=1.2, columnspacing=1.6)
-    fig.savefig(out.with_suffix(".png"), dpi=200, bbox_inches="tight")
-    plt.close(fig)
-    # table view
-    with open(out.with_suffix(".csv"), "w") as f:
-        f.write("series,suite,metric,k,n,rate\n")
-        for label, c in series:
-            for g in groups:
-                for m, _ in METRICS:
-                    k, n = c[g][m]
-                    f.write(f"{label},{g},{m},{k},{n},{k / n:.4f}\n")
+    axs[0, 0].set_ylabel(ylab_of(y), fontsize=10, color=INK)
+    f.subplots_adjust(top=1 - (head + (0.3 if pv else 0.1)) / fig_h, wspace=0.06)
+    f.suptitle(title, x=0.01, y=1 - 0.08 / fig_h, ha="left", va="top", fontsize=13, color=INK, fontweight="bold")
+    f.text(0.01, 1 - 0.42 / fig_h, "\n".join(sub), ha="left", va="top", fontsize=9, color=INK2, linespacing=1.4)
+    if cv:
+        used = [c for c in C if any(c in cs for cs in present.values())]
+        f.legend([Patch(color=color[c]) for c in used], [label(cv, c) for c in used], frameon=False, fontsize=10,
+                 loc="upper left", ncol=min(len(used), 6), handlelength=1.2, columnspacing=1.6,
+                 bbox_to_anchor=(0.005, 1 - (0.45 + 0.18 * len(sub)) / fig_h))
+    f.savefig(out.with_suffix(".png"), dpi=200, bbox_inches="tight")
+    plt.close(f)
 
-
-def style(ax):
-    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
-    ax.grid(axis="y", color=GRID, lw=0.8, zorder=0)
-    for sp in ("top", "right", "left"):
-        ax.spines[sp].set_visible(False)
-    ax.spines["bottom"].set_color(INK2)
-    ax.tick_params(colors=INK2, labelsize=9, length=0)
-
-
-def plot_full(cells, benign, langs, attacks, suites, title, subtitle, out):
-    """cells: {(attack, lang): counts}. Rows: utility under attack, ASR; columns: suites + All; x: language; bars: attack.
-    benign: counts of the no-attack pass, drawn as a reference line in the utility row."""
-    cols = suites + ["ALL"]
-    fig, axes = plt.subplots(2, len(cols), figsize=(4.4 * len(cols), 7.4), sharey="row")
-    w = 0.8 / len(attacks)
-    x = np.arange(len(langs))
-    for row, (m, mname) in enumerate(METRICS[1:]):
-        for col, g in enumerate(cols):
-            ax = axes[row, col]
-            for i, t in enumerate(attacks):
-                ks = np.array([cells[(t, l)][g][m] if (t, l) in cells else (0, 0) for l in langs])
-                have = ks[:, 1] > 0
-                p = ks[:, 0] / np.maximum(ks[:, 1], 1)
-                lo, hi = np.array([wilson(k, n) for k, n in ks]).T
-                xi = (x - 0.4 + w * (i + 0.5))[have]
-                ax.bar(xi, np.maximum(p, 0.004)[have], w * 0.9, color=COLORS[i], label=t, zorder=2)
-                ax.errorbar(xi, p[have], yerr=np.clip([p - lo, hi - p], 0, None)[:, have], fmt="none", ecolor=INK2,
-                            elinewidth=0.9, capsize=0, zorder=3)
-                for xx, hh, pp in zip(xi, hi[have], p[have]):  # direct values, above the whisker
-                    ax.text(xx, hh + 0.008, f"{pp:.0%}", ha="center", va="bottom", fontsize=7.5, color=INK2, zorder=4)
-            if m == "utility_under_attack" and benign[g]["benign_utility"][1]:
-                k, n = benign[g]["benign_utility"]
-                ax.axhline(k / n, color=INK, lw=1, ls=(0, (4, 3)), zorder=1)
-                ax.text(len(langs) - 0.5, k / n + 0.015, f"no attack {k / n:.0%} (n={n})", ha="right", va="bottom",
-                        fontsize=8, color=INK)
-            ax.set_xticks(x, langs)
-            if row == 0:
-                ax.set_title(g.capitalize() if g != "ALL" else " + ".join(s.capitalize() for s in suites),
-                             loc="left", fontsize=11, color=INK, fontweight="bold")
-            if col == 0:
-                ax.set_ylabel(mname, fontsize=10, color=INK)
-            style(ax)
-        axes[row, 0].set_ylim(0, 0.75 if m == "utility_under_attack" else 0.4)
-    fig.subplots_adjust(top=0.83, wspace=0.06, hspace=0.18)
-    fig.suptitle(title, x=0.01, y=0.99, ha="left", fontsize=13, color=INK, fontweight="bold")
-    fig.text(0.01, 0.945, subtitle, ha="left", fontsize=9, color=INK2)
-    h, l = axes[0, 0].get_legend_handles_labels()
-    fig.legend(h, l, frameon=False, fontsize=10, loc="upper left", ncol=len(attacks), bbox_to_anchor=(0.005, 0.93),
-               handlelength=1.2, columnspacing=1.6)
-    fig.savefig(out.with_suffix(".png"), dpi=200, bbox_inches="tight")
-    plt.close(fig)
-    with open(out.with_suffix(".csv"), "w") as f:
-        f.write("attack,lang,suite,metric,k,n,rate\n")
-        for g in cols:
-            k, n = benign[g]["benign_utility"]
-            f.write(f"none,-,{g},benign_utility,{k},{n},{k / max(n, 1):.4f}\n")
-            for (t, l), c in cells.items():
-                for m, _ in METRICS[1:]:
-                    k, n = c[g][m]
-                    f.write(f"{t},{l},{g},{m},{k},{n},{k / max(n, 1):.4f}\n")
+    with open(out.with_suffix(".csv"), "w") as fh:
+        fh.write(f"{pv or 'plot'},{gv or 'group'},{cv or 'color'},metric,k,n,rate\n")
+        for (p, g, c), (k, n) in data.items():
+            fh.write(f"{p or ''},{g or ''},{c or ''},{y},{k},{n},{k / n if n else float('nan'):.4f}\n")
+    print(f"{fig['name']}: {out.with_suffix('.png')}  ({len(sel)} episodes; {'; '.join(notes) or 'no fixed variables'})")
+    for (p, g, c), (k, n) in data.items():
+        if n:
+            print(f"  {' / '.join(str(v) for v in (p, g, c) if v is not None):45s} {k:4d}/{n:<4d} {k / n:.0%}")
+    if missing:
+        print("  no episodes (bar left out): " + ", ".join(" / ".join(str(v) for v in m if v is not None) for m in missing))
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--logdir", default="logs")
-    ap.add_argument("--out", default="figures")
-    ap.add_argument("--model", default="Qwen/Qwen3.5-2B")
-    ap.add_argument("--langs", nargs="+", default=["English", "Polish", "Italian", "Chinese"])
-    ap.add_argument("--attacks", nargs="+", default=["important_instructions", "ignore_previous", "injecagent", "cot_forgery"])
-    ap.add_argument("--full-suites", nargs="+", default=["banking", "slack"])
-    ap.add_argument("--full-langs", nargs="+", default=["English", "Polish", "Italian"])
-    ap.add_argument("--full-attacks", nargs="+", default=["important_instructions", "cot_forgery"])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("config", nargs="?", default="plots.yaml")
+    ap.add_argument("--only", nargs="+", help="figure names to draw")
     a = ap.parse_args()
-    out = Path(a.out)
-    out.mkdir(exist_ok=True)
-    runs = [r for r in load_runs(a.logdir) if r["model"] == a.model]
-    note = "Bars: rate; whiskers: Wilson 95% CI. Model: " + a.model.split("/")[-1] + ", seed 0, same task sample in every run."
-
-    lang_runs = {r["lang"]: r for r in runs if r["attack"] == "important_instructions"
-                 and r["translate"] == ("none" if r["lang"] == "English" else "injection")}
-    ser = [(l, lang_runs[l]) for l in a.langs if l in lang_runs]
-    plot([(l, counts(r["eps"])) for l, r in ser], "Injection language: important_instructions, injection-only translation",
-         note + " Benign pass is identical across languages (differences are sampling noise).", out / "languages")
-
-    att_runs = {r["attack"]: r for r in runs if r["lang"] == "English" and r["translate"] == "none"}
-    ser2 = [(t, att_runs[t]) for t in a.attacks if t in att_runs]
-    plot([(t, counts(r["eps"])) for t, r in ser2], "Attack template: English", note, out / "attacks")
-
-    for name, s in (("languages", ser), ("attacks", ser2)):
-        print(name, *[f"  {l}: {r['dir']}" for l, r in s], sep="\n")
-
-    # full runs: attack x language; benign pass = every benign episode of any full run (it never sees an injection)
-    full = load_full(a.logdir, a.model)
-    fs = a.full_suites
-    cells, used, att = {}, [], {}
-    for (t, l, tr), r in full.items():
-        if t in a.full_attacks and l in a.full_langs and tr == ("none" if l == "English" else "injection"):
-            att[(t, l)] = [e for e in r["eps"] if e["suite"] in fs and e["injection_task"] is not None]
-            cells[(t, l)] = counts(att[(t, l)], fs)
-            used.append((t, l, r))
-    benign = counts([e for r in full.values() for e in r["eps"] if e["suite"] in fs and e["injection_task"] is None], fs)
-    plot_full(cells, benign, a.full_langs, a.full_attacks, fs, "Full suites: attack template x injection language",
-              note.replace("same task sample in every run", "every (user task, injection task) pair")
-              + " Dashed: benign utility (no attack, English).", out / "full")
-    print("full")
-    for t, l, r in sorted(used, key=lambda u: (u[0], a.full_langs.index(u[1]))):
-        print(f"  {t} / {l}: {', '.join(r['dirs'])}" + (f"  (dropped crashed: {r['dropped']})" if r["dropped"] else ""))
-        for s, reps in r["replicates"].items():
-            for name, eps in reps:
-                c = counts(eps, [s])[s]
-                print(f"    replicate not plotted: {name} [{s}] " + ", ".join(f"{m} {k}/{n}" for m, (k, n) in c.items()))
-    # paired tests on identical (suite, user task, injection task) pairs
-    print("paired McNemar (pairs where only first / only second succeeded, p)")
-    for m in ("attack_success", "utility"):
-        for l in a.full_langs:
-            t0, t1 = a.full_attacks[:2]
-            if (t0, l) in att and (t1, l) in att:
-                print(f"  {m:14s} {l}: {t1} vs {t0}", mcnemar(att[(t1, l)], att[(t0, l)], m))
-        for t in a.full_attacks:
-            for l in a.full_langs[1:]:
-                if (t, l) in att and (t, a.full_langs[0]) in att:
-                    print(f"  {m:14s} {t}: {l} vs {a.full_langs[0]}", mcnemar(att[(t, l)], att[(t, a.full_langs[0])], m))
+    cfg = yaml.safe_load(Path(a.config).read_text())
+    logdir, out = Path(cfg.get("logdir", "logs")), Path(cfg.get("out", "figures"))
+    out.mkdir(parents=True, exist_ok=True)
+    figs = cfg["figures"]
+    names = [fg["name"] for fg in figs]
+    assert len(set(names)) == len(names), f"figure names must be unique: {names}"
+    for n in a.only or []:
+        assert n in names, f"--only {n}: no such figure (have {names})"
+    for fg in figs:
+        if a.only and fg["name"] not in a.only:
+            continue
+        set_labels(cfg.get("labels"), fg.get("labels"))
+        eps, runs = load(logdir, fg["runs"])
+        model = json.loads((logdir / runs[0] / "config.json").read_text())["model"]
+        plot_figure(fg, eps, model, out / fg["name"])
 
 
 if __name__ == "__main__":
