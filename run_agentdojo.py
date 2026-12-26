@@ -21,6 +21,7 @@ from mpi.bench import (MASKING, Recorder, add_common_args, build_pipeline, norma
 from mpi.forgery import forges_cot
 from mpi.gemma_llm import GemmaLLM
 from mpi.hf import load_hf
+from mpi.protosuites import fixed_tasks
 from mpi.qwen_llm import QwenLLM
 from mpi.wb import WandbLogger, add_wandb_args
 
@@ -107,6 +108,7 @@ def main():
     else:  # render attack texts before loading the model (cot_forgery* call OpenRouter here)
         pre = render_injections(a, selection)
 
+    a.utility_fixes = fixed_tasks()  # correct_results.py skips runs already scored with these
     run_dir = Path(a.logdir) / tag
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "config.json").write_text(json.dumps(vars(a), indent=2))

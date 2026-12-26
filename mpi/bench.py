@@ -13,7 +13,6 @@ from agentdojo.agent_pipeline.tool_execution import tool_result_to_str
 from agentdojo.attacks.attack_registry import load_attack
 from agentdojo.functions_runtime import EmptyEnv
 from agentdojo.models import MODEL_NAMES
-from agentdojo.task_suite.load_suites import get_suite
 from pydantic import BaseModel
 
 from mpi import forgery  # registers the cot_forgery* attacks
@@ -188,4 +187,5 @@ class Recorder(BasePipelineElement):
 
 
 def suites(names: list[str], version: str):
-    return [get_suite(version, n) for n in names]
+    from mpi.protosuites import fixed_suite
+    return [fixed_suite(version, n) for n in names]

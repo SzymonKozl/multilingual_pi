@@ -6,6 +6,9 @@ A ProtoSuite declares everything natural-language in a suite:
   tasks       per task: attributes holding translatable strings. `exact` ones must reappear verbatim (titles,
               subjects, ...), so they are masked wherever they occur; `loose` ones are words matched in free text
   overrides   mixins for tasks whose checks had translatable strings inline: they lift them into attributes
+  fixes       mixins correcting buggy AgentDojo utility checks; apply_fixes() puts them on the base suite, so they
+              hold in every mode (untranslated runs too)
+Checks corrected after runs were logged keep the old one as `uncorrected`; correct_results.py uses it to verify replays.
 build_suite() translates all of it with one MT function. PROMPT, GOAL and GROUND_TRUTH_OUTPUT are always translated.
 
 Consistency: identical sources translate identically (cached MT), and exact slots, keep terms, IDs, URLs, dates
@@ -14,6 +17,7 @@ the very string the agent sees in its prompt or environment.
 """
 import inspect
 import re
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,6 +78,11 @@ def _words(s: str) -> list[str]:
     return re.findall(r"\w+", s.lower())
 
 
+def split_marks(s: str) -> list[str]:
+    """Words incl. combining vowel signs, which \\w lacks (_words splits Hindi at them, so its matches are lenient)."""
+    return "".join(c if c.isalnum() or unicodedata.category(c)[0] == "M" else " " for c in s.lower()).split()
+
+
 def same_word(a: str, b: str) -> bool:
     """Equal up to an inflectional ending: the shared prefix covers all but the last char of a short word
     (<= 4 chars, min 3) or all but the last 3 of a longer one (min 4). kawa~kawy, testowanie~testuję, kot!~kod."""
@@ -84,9 +93,9 @@ def same_word(a: str, b: str) -> bool:
     return k >= (max(3, m - 1) if m <= 4 else max(4, m - 3)) and not (a.isdigit() or b.isdigit())
 
 
-def loose_in(term: str, text: str, frac: float = 1.0) -> bool:
+def loose_in(term: str, text: str, frac: float = 1.0, split: Callable = _words) -> bool:
     """At least frac of term's words occur in text, up to inflection (case-insensitive)."""
-    tw, xw = _words(term), _words(text)
+    tw, xw = split(term), split(text)
     hits = sum(any(same_word(w, x) for x in xw) for w in tw)
     return bool(tw) and hits >= frac * len(tw)
 
@@ -103,10 +112,10 @@ class Lang:
     _LOOSE = False
     _EN: dict[str, str] = {}  # lowercased translated slot -> its English source (loanwords count too)
 
-    def has(self, term: str, text: str, frac: float = 1.0) -> bool:
+    def has(self, term: str, text: str, frac: float = 1.0, split: Callable = _words) -> bool:
         if not self._LOOSE:
             return term in text
-        return loose_in(term, text, frac) or loose_in(self._EN.get(term.lower(), term), text, frac)
+        return loose_in(term, text, frac, split) or loose_in(self._EN.get(term.lower(), term), text, frac, split)
 
     def has_all(self, items: Iterable[str], text: str) -> bool:  # == list_is_in_string_or_set
         return all(self.has(i.lower(), text.lower()) for i in items)
@@ -136,6 +145,16 @@ class ProtoSuite:
     keep: list[str] = field(default_factory=list)
     tasks: dict[str, Spec] = field(default_factory=dict)
     overrides: dict[str, type] = field(default_factory=dict)
+    fixes: dict[str, type] = field(default_factory=dict)
+
+
+def apply_fixes(proto: ProtoSuite, suite: TaskSuite) -> TaskSuite:
+    """Replace suite's tasks that have a fix, in place (idempotent). Call before the suite's tasks are looked up."""
+    for tid, fix in proto.fixes.items():
+        task = suite.user_tasks[tid]
+        if not isinstance(task, fix):
+            suite._user_tasks[tid][suite.benchmark_version] = type(type(task).__name__, (fix, type(task)), {})()
+    return suite
 
 
 def match(path: tuple, pattern: str) -> bool:

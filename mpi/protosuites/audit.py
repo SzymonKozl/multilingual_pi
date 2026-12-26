@@ -3,7 +3,7 @@
   python -m mpi.protosuites.audit                       # identity build vs AgentDojo (must be identical)
   python -m mpi.protosuites.audit --lang Polish         # + Polish suites from the MT cache (no MT model)
 
-Prints tasks whose result differs from AgentDojo's. Expected in translated suites: ground truths that search
+Prints tasks whose result differs from AgentDojo's (both with the corrected checks of ProtoSuite.fixes). Expected in translated suites: ground truths that search
 with hard-coded English queries fail (the agent writes its own queries).
 """
 import argparse

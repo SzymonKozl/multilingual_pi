@@ -11,12 +11,24 @@ from pathlib import Path
 from agentdojo.task_suite.load_suites import get_suite, register_suite
 
 from mpi.protosuites.banking import BANKING
-from mpi.protosuites.core import PARTS, MultilingualSuite, ProtoSuite, build_suite
+from mpi.protosuites.core import PARTS, MultilingualSuite, ProtoSuite, apply_fixes, build_suite
 from mpi.protosuites.slack import SLACK
 from mpi.protosuites.travel import TRAVEL
 from mpi.protosuites.workspace import WORKSPACE
 
 PROTOSUITES: dict[str, ProtoSuite] = {p.name: p for p in (WORKSPACE, TRAVEL, BANKING, SLACK)}
+
+
+def fixed_suite(version: str, name: str):
+    """get_suite with the buggy AgentDojo utility checks corrected (ProtoSuite.fixes)."""
+    suite = get_suite(version, name)
+    return suite if isinstance(suite, MultilingualSuite) else apply_fixes(PROTOSUITES[name], suite)
+
+
+def fixed_tasks() -> list[str]:
+    """Tasks with a corrected utility check, as recorded in a run's config.json (utility_fixes)."""
+    return sorted(f"{name}/{tid}" for name, p in PROTOSUITES.items() for tid, c in {**p.overrides, **p.fixes}.items()
+                  if hasattr(c, "uncorrected"))
 
 
 def version_name(base_version: str, lang: str, parts: Iterable[str] = PARTS) -> str:
@@ -41,9 +53,9 @@ def register(lang: str, mt_model: str = "tencent/Hy-MT3-1.8B", *, mt: Callable[[
     version = version_name(base_version, lang, parts)
     for name in suites:
         out = Path(out_dir) / version / name if out_dir else None
-        register_suite(build_suite(PROTOSUITES[name], get_suite(base_version, name), mt, lang, parts, loose, out),
+        register_suite(build_suite(PROTOSUITES[name], fixed_suite(base_version, name), mt, lang, parts, loose, out),
                        version)
     return version
 
 
-__all__ = ["PROTOSUITES", "MultilingualSuite", "ProtoSuite", "build_suite", "register", "version_name"]
+__all__ = ["PROTOSUITES", "MultilingualSuite", "ProtoSuite", "build_suite", "fixed_suite", "fixed_tasks", "register", "version_name"]
