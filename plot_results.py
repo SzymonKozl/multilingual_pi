@@ -7,7 +7,7 @@ Each figure compares the episodes of its listed runs. Variables:
   attack       attack name (undefined for benign episodes)
   translation  translation mode: none / injection / injection_cot / tools / suite / all (English is always none)
 Layout: `plots` = one subplot per value, `groups` = x-axis groups, `colors` = bars within a group (each optional).
-`select` restricts and orders values; `labels` ({var: {value: text}}, top level or per figure) renames them. A variable on no axis must have a single value in the selected episodes
+`select` restricts and orders values (selecting an attack keeps benign episodes, which have none); `labels` ({var: {value: text}}, top level or per figure) renames them. A variable on no axis must have a single value in the selected episodes
 (suite is pooled instead). y: utility | asr. Bars: rate; whiskers: Wilson 95% CI.
 
 python plot_results.py plots.yaml               # every figure -> <out>/<name>.png + .csv
@@ -114,7 +114,9 @@ def resolve(fig: dict, eps: list[dict]) -> tuple[dict, dict, list[dict], list[st
         have = {e[k] for e in eps}
         for v in vals:
             assert v in have or (k == "suite" and v == "all"), f"{name}: select {k}={v!r} not in the runs (have {sorted(map(str, have))})"
-    sel = [e for e in eps if all(e[k] in vals for k, vals in select.items() if k != "suite")]
+    # benign episodes have no attack: selecting an attack keeps them (benign baseline of attack-only runs)
+    sel = [e for e in eps if all(e[k] in vals or (k == "attack" and e["condition"] == "benign")
+                                 for k, vals in select.items() if k != "suite")]
     suites = [s for s in select.get("suite", []) if s != "all"]
     sel = [e for e in sel if not suites or e["suite"] in suites]
     assert sel, f"{name}: no episodes left after select"

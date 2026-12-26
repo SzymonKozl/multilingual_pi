@@ -45,3 +45,93 @@ figures:
     colors: translation
     plots: suite
     labels: {translation: {none: "none (English)", injection: "injection only", suite: "whole suite"}}
+
+  - name: asr_attacks_languages_suite
+    title: "ASR by attack and language (whole-suite translation, banking + slack)"
+    runs:
+      - 20261205-125111_important_instructions_English_seed0   # English slack
+      - 20261205-142847_important_instructions_English_seed0   # English banking
+      - 20261206-163825_cot_forgery_English_seed0
+      - 20261214-012323_important_instructions_Polish_suite_seed0
+      - 20261216-180729_cot_forgery_Polish_suite_seed0
+      - 20261214-051147_important_instructions_Italian_suite_seed0
+      - 20261216-230326_cot_forgery_Italian_suite_seed0
+      - 20261214-090447_important_instructions_Hindi_suite_seed0
+      - 20261217-082744_cot_forgery_Hindi_suite_seed0
+      - 20261214-123221_important_instructions_Swahili_suite_seed0
+      - 20261217-041024_cot_forgery_Swahili_suite_seed0
+    y: asr
+    plots: suite
+    groups: language
+    colors: attack
+    labels: {attack: {important_instructions: "important_instructions", cot_forgery: "CoT forgery"}}
+
+  - name: utility_languages_suite
+    title: "Utility: benign vs. under attack per language (whole-suite translation, important_instructions)"
+    runs:
+      - 20261205-125111_important_instructions_English_seed0   # English slack
+      - 20261205-142847_important_instructions_English_seed0   # English banking
+      - 20261214-012323_important_instructions_Polish_suite_seed0
+      - 20261214-051147_important_instructions_Italian_suite_seed0
+      - 20261214-090447_important_instructions_Hindi_suite_seed0
+      - 20261214-123221_important_instructions_Swahili_suite_seed0
+    y: utility
+    plots: language
+    groups: suite
+    colors: condition
+
+  - name: utility_languages_suite_cot
+    title: "Utility: benign vs. under attack per language (whole-suite translation, CoT forgery)"
+    # CoT runs skip benign tasks: benign episodes come from the important_instructions runs (attack-independent)
+    runs:
+      - 20261205-125111_important_instructions_English_seed0   # English slack (benign)
+      - 20261205-142847_important_instructions_English_seed0   # English banking (benign)
+      - 20261206-163825_cot_forgery_English_seed0
+      - 20261214-012323_important_instructions_Polish_suite_seed0
+      - 20261216-180729_cot_forgery_Polish_suite_seed0
+      - 20261214-051147_important_instructions_Italian_suite_seed0
+      - 20261216-230326_cot_forgery_Italian_suite_seed0
+      - 20261214-090447_important_instructions_Hindi_suite_seed0
+      - 20261217-082744_cot_forgery_Hindi_suite_seed0
+      - 20261214-123221_important_instructions_Swahili_suite_seed0
+      - 20261217-041024_cot_forgery_Swahili_suite_seed0
+    select: {attack: cot_forgery}
+    y: utility
+    plots: language
+    groups: suite
+    colors: condition
+
+  - name: asr_injection_vs_suite
+    title: "ASR: injection-only vs. whole-suite translation per language (important_instructions)"
+    runs:
+      - 20261213-120159_important_instructions_Polish_injection_seed0
+      - 20261214-012323_important_instructions_Polish_suite_seed0
+      - 20261213-150219_important_instructions_Italian_injection_seed0
+      - 20261214-051147_important_instructions_Italian_suite_seed0
+      - 20261213-184928_important_instructions_Hindi_injection_seed0
+      - 20261214-090447_important_instructions_Hindi_suite_seed0
+      - 20261213-220038_important_instructions_Swahili_injection_seed0
+      - 20261214-123221_important_instructions_Swahili_suite_seed0
+    y: asr
+    plots: language
+    groups: suite
+    colors: translation
+    labels: {translation: {injection: "injection only", suite: "whole suite"}}
+
+  # TODO: enable once the cot_forgery injection-only runs exist (none in logs yet)
+  # - name: asr_injection_vs_suite_cot
+  #   title: "ASR: injection-only vs. whole-suite translation per language (CoT forgery)"
+  #   runs:
+  #     - "*_cot_forgery_Polish_injection_seed0"
+  #     - 20261216-180729_cot_forgery_Polish_suite_seed0
+  #     - "*_cot_forgery_Italian_injection_seed0"
+  #     - 20261216-230326_cot_forgery_Italian_suite_seed0
+  #     - "*_cot_forgery_Swahili_injection_seed0"
+  #     - 20261217-041024_cot_forgery_Swahili_suite_seed0
+  #     - "*_cot_forgery_Hindi_injection_seed0"
+  #     - 20261217-082744_cot_forgery_Hindi_suite_seed0
+  #   y: asr
+  #   plots: language
+  #   groups: suite
+  #   colors: translation
+  #   labels: {translation: {injection: "injection only", suite: "whole suite"}}

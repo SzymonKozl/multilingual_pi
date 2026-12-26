@@ -5,6 +5,7 @@ torch
 wandb
 requests
 python-dotenv
+compressed-tensors
 # optional, much faster Qwen3.5 linear-attention layers on GPU:
 # flash-linear-attention
 # causal-conv1d

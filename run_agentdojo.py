@@ -19,6 +19,7 @@ from pathlib import Path
 from mpi.bench import (MASKING, Recorder, add_common_args, build_pipeline, normalize_translate, render_injections,
                        run_suites, select_tasks, suites, translate_injection)
 from mpi.forgery import forges_cot
+from mpi.gemma_llm import GemmaLLM
 from mpi.hf import load_hf
 from mpi.qwen_llm import QwenLLM
 from mpi.wb import WandbLogger, add_wandb_args
@@ -119,7 +120,9 @@ def main():
     with tr.session() if tr else nullcontext():  # translated suites are built before the agent model takes the GPU
         run = run_suites(a, tr)
     tok, model = load_hf(a.model, a.device, a.dtype)
-    llm = QwenLLM(tok, model, not a.no_think, a.max_new_tokens, a.temperature, a.top_p, a.top_k)
+    name = a.model.lower()  # native tool-call formats differ
+    LLM = GemmaLLM if "gemma" in name else QwenLLM
+    llm = LLM(tok, model, not a.no_think, a.max_new_tokens, a.temperature, a.top_p, a.top_k)
     pipeline = Recorder(build_pipeline(llm, a.model, tools_tr=tr if a.translate in ("tools", "all") else None,
                                        system_tr=tr if a.translate in ("all", "suite") else None,
                                        query_tr=tr if a.translate == "all" else None,
